@@ -83,6 +83,8 @@ void VkVObject::UpdateBoundingBox()
 
 oapi::FVECTOR3 VkVObject::GetBoundingSpherePosF()
 {
+	if (bBSRecompute)
+		UpdateBoundingBox();
 	return oapi::TransformCoord(VkVec3(BBox.bs), mWorld);
 }
 
@@ -94,6 +96,8 @@ VECTOR3 VkVObject::GetBoundingSpherePos()
 
 float VkVObject::GetBoundingSphereRadius()
 {
+	if (bBSRecompute)
+		UpdateBoundingBox();
 	if (BBox.bs.w > 0.0f)
 		return BBox.bs.w;
 	return float(size);

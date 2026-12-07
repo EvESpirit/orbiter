@@ -92,8 +92,6 @@ private:
 	std::map<UINT, double> currentstate;
 	std::unordered_map<MGROUP_TRANSFORM *, DefAnimState> defstate;
 	std::unordered_set<UINT> applyanim;
-
-	bool bBSRecompute = true;
 };
 
 #endif // !__VKCLIENT_VKVVESSEL_H

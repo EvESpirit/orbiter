@@ -85,6 +85,7 @@ VkVVessel::VkVVessel(OBJHANDLE _hObj, const VkScene *scene)
 	if (scene && scene->GetSunLight())
 		sunLight = *scene->GetSunLight();
 
+	bBSRecompute = true;
 	LoadMeshes();
 
 	const UINT na = vessel ? vessel->GetAnimPtr(&anim) : 0;
@@ -641,6 +642,8 @@ void VkVVessel::UpdateBoundingBox()
 
 	if (bFirst)
 		VkZeroAABB(&BBox);
+	else
+		VkUpdateAABB(&BBox);
 }
 
 bool VkVVessel::GetMinMaxDistance(float *zmin, float *zmax, float *dmin)

@@ -224,12 +224,12 @@ void VkScene::CheckVisual(OBJHANDLE hObj)
 	}
 
 	if (pv) {
-		if (apprad < 0.25 && hObj != oapiCameraTarget() && hObj != Camera.hObj_proxy && hObj != Camera.hNear)
+		if (apprad < 0.25 && hObj != oapiCameraTarget() && hObj != oapiGetFocusObject() && hObj != Camera.hObj_proxy && hObj != Camera.hNear)
 			DelVisualRec(pv);
 		else
 			pv->apprad = float(apprad);
 	} else {
-		if (apprad > 0.5 || hObj == oapiCameraTarget() || hObj == Camera.hObj_proxy || hObj == Camera.hNear || objtp == OBJTP_STAR) {
+		if (apprad > 0.5 || hObj == oapiCameraTarget() || hObj == oapiGetFocusObject() || hObj == Camera.hObj_proxy || hObj == Camera.hNear || objtp == OBJTP_STAR) {
 			pv = AddVisualRec(hObj);
 			if (pv && pv->vobj)
 				pv->vobj->Update(true);
@@ -368,15 +368,20 @@ bool VkScene::UpdateCamVis()
 	RenderList.clear();
 
 	const bool bInternal = oapiCameraInternal();
-	const OBJHANDLE hFocus = bInternal ? oapiGetFocusObject() : nullptr;
+	const OBJHANDLE hFocus = oapiGetFocusObject();
 
 	for (VOBJREC *pv = vobjFirst; pv; pv = pv->next) {
 		VkVObject *vo = pv->vobj;
 		if (!vo)
 			continue;
+		// Visual lifetime/proximity is controlled by CheckVisual(); never
+		// deactivate visuals based on frustum culling, because !active skips
+		// VkVObject::Update() and freezes gpos/grot forever (breaking VC->Ext
+		// camera transitions and any vessel that temporarily leaves the frustum).
+		if (!vo->IsActive())
+			vo->Activate(true);
 		vo->ReOrigin(Camera.pos);
 		const bool vis = vo->IsVisible() || (bInternal && vo->Object() == hFocus);
-		vo->Activate(vis || vo->Type() == OBJTP_PLANET || vo->Type() == OBJTP_STAR);
 		if (vis && vo->Type() == OBJTP_VESSEL)
 			RenderList.push_back(vo);
 	}
@@ -393,8 +398,11 @@ void VkScene::RenderMainScene(VkSwapchain &swapchain)
 	UpdateCameraFromOrbiter(RENDERPASS_MAINSCENE);
 
 	for (VOBJREC *pv = vobjFirst; pv; pv = pv->next) {
-		if (pv->vobj && pv->type == OBJTP_VESSEL)
-			pv->vobj->UpdateAnimations(true);
+		if (pv->vobj) {
+			pv->vobj->Update(true);
+			if (pv->type == OBJTP_VESSEL)
+				pv->vobj->UpdateAnimations(true);
+		}
 	}
 
 	UpdateCamVis();

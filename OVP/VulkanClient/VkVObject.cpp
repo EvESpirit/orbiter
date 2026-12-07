@@ -8,6 +8,7 @@
 #include "VkVObject.h"
 #include "VkVStar.h"
 #include "VkVVessel.h"
+#include "VkTileMgr2.h"
 #include "VkScene.h"
 #include "VkLog.h"
 #include <algorithm>
@@ -19,6 +20,7 @@ oapi::VulkanClient *VkVObject::gc = nullptr;
 void VkVObject::GlobalInit(oapi::VulkanClient *gclient)
 {
 	gc = gclient;
+	VkTileManager2Base::GlobalInit(gc);
 	VkVStar::GlobalInit(gc);
 	VkVVessel::GlobalInit(gc);
 }
@@ -27,6 +29,7 @@ void VkVObject::GlobalExit()
 {
 	VkVStar::GlobalExit(gc);
 	VkVVessel::GlobalExit(gc);
+	VkTileManager2Base::GlobalExit();
 	gc = nullptr;
 }
 

@@ -713,6 +713,18 @@ void VulkanClient::RetireBuffer(VkBuffer buffer, VmaAllocation alloc)
 	retiredBuffers.push_back({ buffer, alloc, frameCounter });
 }
 
+void VulkanClient::RetireSurface(VkSurfNative *surf)
+{
+	if (!surf)
+		return;
+	surfaceCatalog.erase(surf);
+	if (!deferBufferRetire || !ctx || !ctx->IsValid()) {
+		delete surf;
+		return;
+	}
+	retiredSurfaces.push_back({ surf, frameCounter });
+}
+
 void VulkanClient::DestroyAllBuffers()
 {
 	if (!ctx || ctx->Allocator() == VK_NULL_HANDLE) {

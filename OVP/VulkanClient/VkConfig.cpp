@@ -53,6 +53,20 @@ void VkConfig::Reset()
 	PlanetPreloadMode   = 0;
 	PlanetLoadFrequency = 50;
 	PlanetTileLoadFlags = 0x3;
+	TileMipmaps         = 1;
+	TextureMips         = 1;
+	LODBias             = 0.0;
+	MeshRes             = 1;
+	MaxTiles            = 1;
+	MicroMode           = 1;
+	MicroFilter         = 2;
+	BlendMode           = 1;
+	MicroBias           = 3;
+	CloudMicro          = 1;
+	bCloudNormals       = 1;
+	SunAngle            = 10.0;
+	BumpAmp             = 1.0;
+	PlanetGlow          = 1.0f;
 	NearClipPlane       = 1;
 	VCNearPlane         = 0.1;
 	SketchpadFont       = 2;
@@ -96,6 +110,20 @@ bool VkConfig::ReadParams(const char *cfgFile)
 		else if (EqualsIgnoreCase(key, "PlanetPreloadMode"))   PlanetPreloadMode = std::clamp(std::atoi(val.c_str()), 0, 1);
 		else if (EqualsIgnoreCase(key, "PlanetLoadFrequency")) PlanetLoadFrequency = std::clamp(std::atoi(val.c_str()), 1, 1000);
 		else if (EqualsIgnoreCase(key, "PlanetTileLoadFlags")) PlanetTileLoadFlags = std::clamp(std::atoi(val.c_str()), 1, 3);
+		else if (EqualsIgnoreCase(key, "TileMipmaps"))         TileMipmaps = std::clamp(std::atoi(val.c_str()), 0, 2);
+		else if (EqualsIgnoreCase(key, "TextureMips"))         TextureMips = std::clamp(std::atoi(val.c_str()), 0, 1);
+		else if (EqualsIgnoreCase(key, "LODBias"))             LODBias = std::clamp(std::atof(val.c_str()), -2.0, 2.0);
+		else if (EqualsIgnoreCase(key, "MeshRes"))             MeshRes = std::clamp(std::atoi(val.c_str()), 0, 1);
+		else if (EqualsIgnoreCase(key, "MaxTiles"))            MaxTiles = std::clamp(std::atoi(val.c_str()), 0, 2);
+		else if (EqualsIgnoreCase(key, "MicroMode"))           MicroMode = std::clamp(std::atoi(val.c_str()), 0, 1);
+		else if (EqualsIgnoreCase(key, "MicroFilter"))         MicroFilter = std::clamp(std::atoi(val.c_str()), 0, 5);
+		else if (EqualsIgnoreCase(key, "BlendMode"))           BlendMode = std::clamp(std::atoi(val.c_str()), 0, 2);
+		else if (EqualsIgnoreCase(key, "MicroBias"))           MicroBias = std::clamp(std::atoi(val.c_str()), 0, 10);
+		else if (EqualsIgnoreCase(key, "CloudMicro"))          CloudMicro = std::clamp(std::atoi(val.c_str()), 0, 1);
+		else if (EqualsIgnoreCase(key, "bCloudNormals"))       bCloudNormals = std::clamp(std::atoi(val.c_str()), 0, 1);
+		else if (EqualsIgnoreCase(key, "SunAngle"))            SunAngle = std::clamp(std::atof(val.c_str()), 0.1, 20.0);
+		else if (EqualsIgnoreCase(key, "BumpAmp"))             BumpAmp = std::clamp(std::atof(val.c_str()), 0.1, 10.0);
+		else if (EqualsIgnoreCase(key, "PlanetGlow"))          PlanetGlow = float(std::clamp(std::atof(val.c_str()), 0.01, 2.5));
 		else if (EqualsIgnoreCase(key, "NearClipPlane"))       NearClipPlane = std::atoi(val.c_str()) ? 1 : 0;
 		else if (EqualsIgnoreCase(key, "VCNearPlane"))         VCNearPlane = std::clamp(std::atof(val.c_str()), 0.01, 1.0);
 		else if (EqualsIgnoreCase(key, "SketchpadFont"))       SketchpadFont = std::clamp(std::atoi(val.c_str()), 0, 3);
@@ -141,6 +169,20 @@ bool VkConfig::WriteParams(const char *cfgFile) const
 	ofs << "PlanetPreloadMode = " << PlanetPreloadMode << "\n";
 	ofs << "PlanetLoadFrequency = " << PlanetLoadFrequency << "\n";
 	ofs << "PlanetTileLoadFlags = " << PlanetTileLoadFlags << "\n";
+	ofs << "TileMipmaps = " << TileMipmaps << "\n";
+	ofs << "TextureMips = " << TextureMips << "\n";
+	ofs << "LODBias = " << LODBias << "\n";
+	ofs << "MeshRes = " << MeshRes << "\n";
+	ofs << "MaxTiles = " << MaxTiles << "\n";
+	ofs << "MicroMode = " << MicroMode << "\n";
+	ofs << "MicroFilter = " << MicroFilter << "\n";
+	ofs << "BlendMode = " << BlendMode << "\n";
+	ofs << "MicroBias = " << MicroBias << "\n";
+	ofs << "CloudMicro = " << CloudMicro << "\n";
+	ofs << "bCloudNormals = " << bCloudNormals << "\n";
+	ofs << "SunAngle = " << SunAngle << "\n";
+	ofs << "BumpAmp = " << BumpAmp << "\n";
+	ofs << "PlanetGlow = " << PlanetGlow << "\n";
 	ofs << "NearClipPlane = " << NearClipPlane << "\n";
 	ofs << "VCNearPlane = " << VCNearPlane << "\n";
 	ofs << "SketchpadFont = " << SketchpadFont << "\n";
@@ -156,4 +198,6 @@ void VkConfig::SyncFromCore(const oapi::GraphicsClient *gc)
 		if (!(*pCoreFlats))
 			bFlats = 0;
 	}
+	if (const DWORD *pLoadFlags = static_cast<const DWORD *>(gc->GetConfigParam(CFGPRM_TILELOADFLAGS)))
+		PlanetTileLoadFlags = std::clamp(int(*pLoadFlags), 1, 3);
 }

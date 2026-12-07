@@ -64,6 +64,8 @@ set(VKCLIENT_SOURCES
   VkMeshMgr.cpp
   VkMeshRenderer.cpp
   VkSpherePatch.cpp
+  VkZTreeMgr.cpp
+  VkTileMgr2.cpp
   VkCSphereMgr.cpp
   VkCelSphere.cpp
   VideoTab.cpp
@@ -96,6 +98,10 @@ set(VKCLIENT_HEADERS
   VkMeshMgr.h
   VkMeshRenderer.h
   VkSpherePatch.h
+  VkQTree.h
+  VkZTreeMgr.h
+  VkTileMgr2.h
+  VkTileMgr2_imp.hpp
   VkCSphereMgr.h
   VkCelSphere.h
   VideoTab.h

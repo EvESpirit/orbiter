@@ -30,6 +30,20 @@ public:
 	int PlanetPreloadMode;     ///< 0=on demand, 1=preload
 	int PlanetLoadFrequency;   ///< Background tile loader frequency [Hz]
 	int PlanetTileLoadFlags;   ///< 0x1=cache dir, 0x2=archive, 0x3=both
+	int TileMipmaps;           ///< Surface tile mipmap mode (0..2)
+	int TextureMips;           ///< Auto-generate tile texture mipmaps (0/1)
+	double LODBias;            ///< Planetary quadtree terrain resolution bias (-2..+2)
+	int MeshRes;               ///< Tile patch mesh resolution preset (0=32, 1=64)
+	int MaxTiles;              ///< Dynamic tile cache cap preset (0=600, 1=1200, 2=2400)
+	int MicroMode;             ///< Surface micro-textures toggle (0/1)
+	int MicroFilter;           ///< Micro-texture filter preset (0..5)
+	int BlendMode;             ///< Micro-texture blend mode (0=soft, 1=normal, 2=hard)
+	int MicroBias;             ///< Micro-texture mipmap LOD bias (0..10)
+	int CloudMicro;            ///< Cloud layer micro-textures toggle (0/1)
+	int bCloudNormals;         ///< Cloud layer normal/bump shading toggle (0/1)
+	double SunAngle;           ///< Sun elevation threshold for night lights [deg]
+	double BumpAmp;            ///< Terrain normal/bump amplitude multiplier
+	float PlanetGlow;          ///< Planetary glow/halo intensity multiplier
 	int NearClipPlane;         ///< Dynamic near clip plane adjustment (0/1)
 	double VCNearPlane;        ///< Virtual cockpit near clip distance [m]
 	int SketchpadFont;         ///< Sketchpad font quality preset (0..3)

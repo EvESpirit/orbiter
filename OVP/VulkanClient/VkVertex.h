@@ -31,6 +31,14 @@ struct VkVertex2Tex {
 	float tu1, tv1;
 };
 
+// Planetary quadtree surface/cloud tile vertex (36 bytes)
+struct VkVertexTile {
+	float x, y, z;
+	float nx, ny, nz;
+	float tu0, tv0;
+	float elev;
+};
+
 // Normal-mapped mesh vertex matching D3D9 NMVERTEX (44 bytes)
 struct VkNMVERTEX {
 	float x, y, z;

@@ -7,6 +7,9 @@
 
 #include "VkSpherePatch.h"
 #include "VkContext.h"
+#include "VkSwapchain.h"
+#include "VkMath.h"
+#include "VulkanClient.h"
 #include "VkLog.h"
 #include <algorithm>
 #include <cmath>
@@ -14,15 +17,17 @@
 
 namespace {
 constexpr double kPi = 3.14159265358979323846;
-}
 
-bool VkGpuBuffer::UploadStatic(VkContext &ctx, const void *data, VkDeviceSize byteSize, VkBufferUsageFlags usage)
+bool CreateStaticStagingPair(
+	VkContext &ctx,
+	const void *data,
+	VkDeviceSize byteSize,
+	VkBufferUsageFlags usage,
+	VkBuffer &outDstBuf,
+	VmaAllocation &outDstAlloc,
+	VkBuffer &outSrcBuf,
+	VmaAllocation &outSrcAlloc)
 {
-	Destroy(ctx);
-
-	if (!data || byteSize == 0 || !ctx.IsValid())
-		return false;
-
 	VkBufferCreateInfo dstBci{};
 	dstBci.sType       = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
 	dstBci.size        = byteSize;
@@ -32,16 +37,12 @@ bool VkGpuBuffer::UploadStatic(VkContext &ctx, const void *data, VkDeviceSize by
 	VmaAllocationCreateInfo dstAci{};
 	dstAci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
 
-	if (vmaCreateBuffer(ctx.Allocator(), &dstBci, &dstAci, &buffer, &alloc, nullptr) != VK_SUCCESS) {
+	if (vmaCreateBuffer(ctx.Allocator(), &dstBci, &dstAci, &outDstBuf, &outDstAlloc, nullptr) != VK_SUCCESS) {
 		VkLogErr("VkGpuBuffer: vmaCreateBuffer(device) failed (bytes=%llu)", (unsigned long long)byteSize);
-		buffer = VK_NULL_HANDLE;
-		alloc = VK_NULL_HANDLE;
+		outDstBuf = VK_NULL_HANDLE;
+		outDstAlloc = VK_NULL_HANDLE;
 		return false;
 	}
-
-	VkBuffer stagingBuf = VK_NULL_HANDLE;
-	VmaAllocation stagingAlloc = VK_NULL_HANDLE;
-	VmaAllocationInfo stagingInfo{};
 
 	VkBufferCreateInfo srcBci{};
 	srcBci.sType       = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
@@ -53,25 +54,70 @@ bool VkGpuBuffer::UploadStatic(VkContext &ctx, const void *data, VkDeviceSize by
 	srcAci.usage = VMA_MEMORY_USAGE_AUTO;
 	srcAci.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
 
-	if (vmaCreateBuffer(ctx.Allocator(), &srcBci, &srcAci, &stagingBuf, &stagingAlloc, &stagingInfo) != VK_SUCCESS) {
+	VmaAllocationInfo stagingInfo{};
+	if (vmaCreateBuffer(ctx.Allocator(), &srcBci, &srcAci, &outSrcBuf, &outSrcAlloc, &stagingInfo) != VK_SUCCESS) {
 		VkLogErr("VkGpuBuffer: vmaCreateBuffer(staging) failed (bytes=%llu)", (unsigned long long)byteSize);
-		Destroy(ctx);
+		vmaDestroyBuffer(ctx.Allocator(), outDstBuf, outDstAlloc);
+		outDstBuf = VK_NULL_HANDLE;
+		outDstAlloc = VK_NULL_HANDLE;
 		return false;
 	}
 
 	if (!stagingInfo.pMappedData) {
-		void *mapped = nullptr;
-		if (vmaMapMemory(ctx.Allocator(), stagingAlloc, &mapped) != VK_SUCCESS || !mapped) {
-			vmaDestroyBuffer(ctx.Allocator(), stagingBuf, stagingAlloc);
-			Destroy(ctx);
+		void *mappedPtr = nullptr;
+		if (vmaMapMemory(ctx.Allocator(), outSrcAlloc, &mappedPtr) != VK_SUCCESS || !mappedPtr) {
+			vmaDestroyBuffer(ctx.Allocator(), outSrcBuf, outSrcAlloc);
+			vmaDestroyBuffer(ctx.Allocator(), outDstBuf, outDstAlloc);
+			outSrcBuf = VK_NULL_HANDLE;
+			outSrcAlloc = VK_NULL_HANDLE;
+			outDstBuf = VK_NULL_HANDLE;
+			outDstAlloc = VK_NULL_HANDLE;
 			return false;
 		}
-		std::memcpy(mapped, data, size_t(byteSize));
-		vmaUnmapMemory(ctx.Allocator(), stagingAlloc);
+		std::memcpy(mappedPtr, data, size_t(byteSize));
+		vmaUnmapMemory(ctx.Allocator(), outSrcAlloc);
 	} else {
 		std::memcpy(stagingInfo.pMappedData, data, size_t(byteSize));
 	}
-	vmaFlushAllocation(ctx.Allocator(), stagingAlloc, 0, VK_WHOLE_SIZE);
+	vmaFlushAllocation(ctx.Allocator(), outSrcAlloc, 0, VK_WHOLE_SIZE);
+	return true;
+}
+
+void RecordStaticBufferCopy(VkCommandBuffer cmd, VkBuffer srcBuf, VkBuffer dstBuf, VkDeviceSize byteSize)
+{
+	VkBufferCopy copy{};
+	copy.size = byteSize;
+	vkCmdCopyBuffer(cmd, srcBuf, dstBuf, 1, &copy);
+
+	VkBufferMemoryBarrier2 barrier{};
+	barrier.sType         = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
+	barrier.srcStageMask  = VK_PIPELINE_STAGE_2_COPY_BIT;
+	barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+	barrier.dstStageMask  = VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT;
+	barrier.dstAccessMask = VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT;
+	barrier.buffer        = dstBuf;
+	barrier.offset        = 0;
+	barrier.size          = byteSize;
+
+	VkDependencyInfo dep{};
+	dep.sType                    = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+	dep.bufferMemoryBarrierCount = 1;
+	dep.pBufferMemoryBarriers    = &barrier;
+	vkCmdPipelineBarrier2(cmd, &dep);
+}
+}
+
+bool VkGpuBuffer::UploadStatic(VkContext &ctx, const void *data, VkDeviceSize byteSize, VkBufferUsageFlags usage)
+{
+	Destroy(ctx);
+
+	if (!data || byteSize == 0 || !ctx.IsValid())
+		return false;
+
+	VkBuffer stagingBuf = VK_NULL_HANDLE;
+	VmaAllocation stagingAlloc = VK_NULL_HANDLE;
+	if (!CreateStaticStagingPair(ctx, data, byteSize, usage, buffer, alloc, stagingBuf, stagingAlloc))
+		return false;
 
 	VkCommandPool pool = VK_NULL_HANDLE;
 	VkCommandPoolCreateInfo cpci{};
@@ -105,25 +151,7 @@ bool VkGpuBuffer::UploadStatic(VkContext &ctx, const void *data, VkDeviceSize by
 		cbbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 
 		if (vkBeginCommandBuffer(cmd, &cbbi) == VK_SUCCESS) {
-			VkBufferCopy copy{};
-			copy.size = byteSize;
-			vkCmdCopyBuffer(cmd, stagingBuf, buffer, 1, &copy);
-
-			VkBufferMemoryBarrier2 barrier{};
-			barrier.sType         = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
-			barrier.srcStageMask  = VK_PIPELINE_STAGE_2_COPY_BIT;
-			barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-			barrier.dstStageMask  = VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT;
-			barrier.dstAccessMask = VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT;
-			barrier.buffer        = buffer;
-			barrier.offset        = 0;
-			barrier.size          = byteSize;
-
-			VkDependencyInfo dep{};
-			dep.sType                    = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
-			dep.bufferMemoryBarrierCount = 1;
-			dep.pBufferMemoryBarriers    = &barrier;
-			vkCmdPipelineBarrier2(cmd, &dep);
+			RecordStaticBufferCopy(cmd, stagingBuf, buffer, byteSize);
 
 			if (vkEndCommandBuffer(cmd) == VK_SUCCESS) {
 				VkCommandBufferSubmitInfo cbsi{};
@@ -154,6 +182,33 @@ bool VkGpuBuffer::UploadStatic(VkContext &ctx, const void *data, VkDeviceSize by
 		return false;
 	}
 
+	size = byteSize;
+	usageFlags = usage;
+	return true;
+}
+
+bool VkGpuBuffer::UploadStaticOnCmd(
+	VkContext &ctx,
+	VkSwapchain &swapchain,
+	const void *data,
+	VkDeviceSize byteSize,
+	VkBufferUsageFlags usage)
+{
+	if (!swapchain.IsFrameRecording() || swapchain.CurrentCommandBuffer() == VK_NULL_HANDLE)
+		return UploadStatic(ctx, data, byteSize, usage);
+
+	Destroy(ctx);
+
+	if (!data || byteSize == 0 || !ctx.IsValid())
+		return false;
+
+	VkBuffer stagingBuf = VK_NULL_HANDLE;
+	VmaAllocation stagingAlloc = VK_NULL_HANDLE;
+	if (!CreateStaticStagingPair(ctx, data, byteSize, usage, buffer, alloc, stagingBuf, stagingAlloc))
+		return false;
+
+	RecordStaticBufferCopy(swapchain.CurrentCommandBuffer(), stagingBuf, buffer, byteSize);
+	swapchain.DeferStagingFree(stagingBuf, stagingAlloc);
 	size = byteSize;
 	usageFlags = usage;
 	return true;
@@ -286,6 +341,128 @@ void VBMESH::Destroy(VkContext &ctx)
 void VBMESH::ClearCpu()
 {
 	std::vector<VkVertex2Tex>().swap(vtx);
+	std::vector<uint16_t>().swap(idx);
+}
+
+bool VkTileMesh::Upload(VkContext &ctx, VkSwapchain &swapchain, bool dynamicVb)
+{
+	if (vtx.empty() || idx.empty())
+		return false;
+
+	if (nv == 0)
+		nv = uint32_t(vtx.size());
+	if (nf == 0)
+		nf = uint32_t(idx.size() / 3u);
+
+	bDynamicVb = dynamicVb;
+	const VkDeviceSize vbBytes = VkDeviceSize(nv) * sizeof(VkVertexTile);
+	const VkDeviceSize ibBytes = VkDeviceSize(nf) * 3u * sizeof(uint16_t);
+
+	const bool vbOk = dynamicVb
+		? vb.UploadDynamic(ctx, vtx.data(), vbBytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
+		: vb.UploadStaticOnCmd(ctx, swapchain, vtx.data(), vbBytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+	if (!vbOk)
+		return false;
+
+	if (!ib.UploadStaticOnCmd(ctx, swapchain, idx.data(), ibBytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT)) {
+		vb.Destroy(ctx);
+		return false;
+	}
+
+	if (!bHasBox)
+		ComputeSphereFromVertices();
+	else
+		ComputeSphere();
+	return true;
+}
+
+bool VkTileMesh::UpdateVertices(oapi::VulkanClient &gc, VkContext &ctx)
+{
+	if (vtx.empty() || nv == 0)
+		return false;
+
+	const VkDeviceSize vbBytes = VkDeviceSize(nv) * sizeof(VkVertexTile);
+	const uint64_t frame = gc.GetFrameCounter();
+
+	if (vb.buffer != VK_NULL_HANDLE &&
+		vb.mapped != nullptr &&
+		frame >= lastDrawnFrame + VkSwapchain::kMaxFramesInFlight + 1)
+	{
+		return vb.UpdateDynamic(ctx, vtx.data(), vbBytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+	}
+
+	if (vb.buffer != VK_NULL_HANDLE) {
+		VkBuffer oldBuf = VK_NULL_HANDLE;
+		VmaAllocation oldAlloc = VK_NULL_HANDLE;
+		vb.Detach(oldBuf, oldAlloc);
+		gc.RetireBuffer(oldBuf, oldAlloc);
+	}
+	return vb.UploadDynamic(ctx, vtx.data(), vbBytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+}
+
+void VkTileMesh::ComputeSphere()
+{
+	const VECTOR3 mid = (Box[0] + Box[7]) * 0.5;
+	const VECTOR3 halfDiag = (Box[0] - Box[7]) * 0.5;
+	bsCnt = VkVec3(mid);
+	bsRad = float(length(halfDiag));
+}
+
+void VkTileMesh::ComputeSphereFromVertices()
+{
+	if (vtx.empty()) {
+		bsCnt = oapi::FVECTOR3(0.0f, 0.0f, 0.0f);
+		bsRad = 0.0f;
+		return;
+	}
+	const uint32_t count = (nv > 0 && nv <= uint32_t(vtx.size())) ? nv : uint32_t(vtx.size());
+	double cx = 0.0, cy = 0.0, cz = 0.0;
+	for (uint32_t i = 0; i < count; ++i) {
+		cx += vtx[i].x;
+		cy += vtx[i].y;
+		cz += vtx[i].z;
+	}
+	const double inv = 1.0 / double(count);
+	cx *= inv;
+	cy *= inv;
+	cz *= inv;
+
+	float maxDistSq = 0.0f;
+	for (uint32_t i = 0; i < count; ++i) {
+		const float dx = vtx[i].x - float(cx);
+		const float dy = vtx[i].y - float(cy);
+		const float dz = vtx[i].z - float(cz);
+		maxDistSq = std::max(maxDistSq, dx * dx + dy * dy + dz * dz);
+	}
+	bsCnt = oapi::FVECTOR3(float(cx), float(cy), float(cz));
+	bsRad = std::sqrtf(maxDistSq);
+}
+
+void VkTileMesh::Destroy(oapi::VulkanClient *gc, VkContext *ctx)
+{
+	if (gc && gc->CanDeferBufferRetire()) {
+		VkBuffer b = VK_NULL_HANDLE;
+		VmaAllocation a = VK_NULL_HANDLE;
+		if (vb.buffer != VK_NULL_HANDLE) {
+			vb.Detach(b, a);
+			gc->RetireBuffer(b, a);
+		}
+		if (ib.buffer != VK_NULL_HANDLE) {
+			ib.Detach(b, a);
+			gc->RetireBuffer(b, a);
+		}
+	} else if (ctx && ctx->IsValid()) {
+		vb.Destroy(*ctx);
+		ib.Destroy(*ctx);
+	}
+	nv = 0;
+	nf = 0;
+	ClearCpu();
+}
+
+void VkTileMesh::ClearCpu()
+{
+	std::vector<VkVertexTile>().swap(vtx);
 	std::vector<uint16_t>().swap(idx);
 }
 

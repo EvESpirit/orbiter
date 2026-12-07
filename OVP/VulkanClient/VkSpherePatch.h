@@ -11,13 +11,18 @@
 #include "VkAPI.h"
 #include "VkVertex.h"
 #include "DrawAPI.h"
+#include "Orbitersdk.h"
 #include <cstdint>
 #include <vector>
 
 class VkContext;
+class VkSwapchain;
+namespace oapi {
+class VulkanClient;
+}
 
 /**
- * \brief Static device-local GPU vertex/index buffer helper.
+ * \brief Static/dynamic GPU vertex and index buffer helper.
  */
 struct VkGpuBuffer {
 	VkBuffer buffer = VK_NULL_HANDLE;
@@ -27,6 +32,7 @@ struct VkGpuBuffer {
 	VkBufferUsageFlags usageFlags = 0;
 
 	bool UploadStatic(VkContext &ctx, const void *data, VkDeviceSize byteSize, VkBufferUsageFlags usage);
+	bool UploadStaticOnCmd(VkContext &ctx, VkSwapchain &swapchain, const void *data, VkDeviceSize byteSize, VkBufferUsageFlags usage);
 	bool UploadDynamic(VkContext &ctx, const void *data, VkDeviceSize byteSize, VkBufferUsageFlags usage);
 	bool UpdateDynamic(VkContext &ctx, const void *data, VkDeviceSize byteSize, VkBufferUsageFlags usage);
 	void Detach(VkBuffer &outBuffer, VmaAllocation &outAlloc);
@@ -52,6 +58,31 @@ struct VBMESH {
 
 	bool Upload(VkContext &ctx);
 	void Destroy(VkContext &ctx);
+	void ClearCpu();
+};
+
+/**
+ * \brief Planetary quadtree surface/cloud tile mesh with OBB corners and frame-safe seam updates.
+ */
+struct VkTileMesh {
+	std::vector<VkVertexTile> vtx; ///< CPU vertices (nvtxbuf entries when adaptable seam edges follow nv)
+	std::vector<uint16_t> idx;     ///< Triangle indices (nf * 3)
+	uint32_t nv = 0;               ///< Renderable vertex count uploaded to GPU
+	uint32_t nf = 0;               ///< Triangle count
+	VECTOR3 Box[8]{};              ///< Patch local bounding box corners for frustum culling
+	oapi::FVECTOR3 bsCnt{ 0.0f, 0.0f, 0.0f }; ///< Bounding sphere center
+	float bsRad = 0.0f;            ///< Bounding sphere radius
+	VkGpuBuffer vb;
+	VkGpuBuffer ib;
+	uint64_t lastDrawnFrame = 0;   ///< Most recent swapchain frame referencing vb
+	bool bHasBox = false;
+	bool bDynamicVb = true;
+
+	bool Upload(VkContext &ctx, VkSwapchain &swapchain, bool dynamicVb = true);
+	bool UpdateVertices(oapi::VulkanClient &gc, VkContext &ctx);
+	void ComputeSphere();
+	void ComputeSphereFromVertices();
+	void Destroy(oapi::VulkanClient *gc, VkContext *ctx);
 	void ClearCpu();
 };
 

@@ -998,14 +998,6 @@ void VulkanClient::clbkEndFrame()
 {
 	if (swapchain)
 		swapchain->EndFrame();
-
-	if (imguiInitialized && imguiFrameRendered) {
-		imguiFrameRendered = false;
-		if (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable) {
-			ImGui::UpdatePlatformWindows();
-			ImGui::RenderPlatformWindowsDefault();
-		}
-	}
 }
 
 bool VulkanClient::clbkDisplayFrame()
@@ -1013,7 +1005,18 @@ bool VulkanClient::clbkDisplayFrame()
 	if (!swapchain)
 		return false;
 	HWND hWnd = GetRenderWindow() ? GetRenderWindow() : renderWnd;
-	return swapchain->Present(hWnd);
+	const bool presented = swapchain->Present(hWnd);
+
+	// Secondary ImGui viewports go AFTER main present, obviously
+	if (imguiInitialized && imguiFrameRendered) {
+		imguiFrameRendered = false;
+		if (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable) {
+			ImGui::UpdatePlatformWindows();
+			ImGui::RenderPlatformWindowsDefault();
+		}
+	}
+
+	return presented;
 }
 
 void VulkanClient::clbkImGuiInit()
@@ -1028,6 +1031,9 @@ void VulkanClient::clbkImGuiInit()
 		return;
 	}
 
+	// Keep ImGui inside the main swapchain. Detached Win32 Vulkan viewports are
+	// a DWM/Optimus clusterfuck (unowned popups vanish, owned ones eat input).
+	ImGui::GetIO().ConfigFlags &= ~ImGuiConfigFlags_ViewportsEnable;
 	ImGui::GetPlatformIO().Platform_CreateVkSurface = ImGuiWin32CreateVkSurface;
 
 	imguiMainFormat     = swapchain->SceneFormat();

@@ -76,8 +76,8 @@ public:
 
 	VkCommandBuffer OffscreenCommandBuffer();
 	VkCommandBuffer ActiveCommandBuffer() { return frameRecording ? frames[currentFrame].cmd : OffscreenCommandBuffer(); }
-	uint32_t ActiveSlotIndex() const { return frameRecording ? currentFrame : kMaxFramesInFlight; }
-	uint64_t SlotGeneration(uint32_t slot) const { return (slot < kMaxFramesInFlight) ? frames[slot].generation : offscreenGeneration; }
+	uint32_t ActiveSlotIndex() const { return frameRecording ? currentFrame : (kMaxFramesInFlight + currentFrame); }
+	uint64_t SlotGeneration(uint32_t slot) const { return (slot < kMaxFramesInFlight) ? frames[slot].generation : frames[slot - kMaxFramesInFlight].offscreenGeneration; }
 	void DeferStagingFree(VkBuffer buf, VmaAllocation alloc);
 	bool FlushOffscreenCommands();
 
@@ -112,6 +112,13 @@ private:
 		VkFence inFlight = VK_NULL_HANDLE;
 		uint64_t generation = 1;
 		std::vector<DeferredBuffer> deferredStaging;
+
+		VkCommandPool offscreenPool = VK_NULL_HANDLE;
+		VkCommandBuffer cmdOffscreen = VK_NULL_HANDLE;
+		uint64_t offscreenGeneration = 1;
+		std::vector<DeferredBuffer> offscreenDeferredStaging;
+		bool offscreenRecording = false;
+		bool offscreenHasWork = false;
 	};
 
 	bool CreateSwapchainInternal(uint32_t width, uint32_t height);
@@ -122,6 +129,7 @@ private:
 
 	bool CreateFrameResources();
 	void DestroyFrameResources();
+	void DrainDeferredStaging(std::vector<DeferredBuffer> &buffers);
 
 	VkContext *ctx = nullptr;
 	bool noVSync = false;
@@ -151,13 +159,7 @@ private:
 	bool frameReadyToPresent = false;
 	bool needsRecreate = false;
 
-	VkCommandPool offscreenPool = VK_NULL_HANDLE;
-	VkCommandBuffer cmdOffscreen = VK_NULL_HANDLE;
 	VkFence offscreenFence = VK_NULL_HANDLE;
-	uint64_t offscreenGeneration = 1;
-	std::vector<DeferredBuffer> offscreenDeferredStaging;
-	bool offscreenRecording = false;
-	bool offscreenHasWork = false;
 };
 
 #endif // !__VKCLIENT_VKSWAPCHAIN_H

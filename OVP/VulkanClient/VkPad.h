@@ -143,7 +143,7 @@ public:
 		VkImageView fntView);
 
 private:
-	static constexpr uint32_t kNumSlots = 3;
+	static constexpr uint32_t kNumSlots = 4; // 0..1 = frames in flight, 2..3 = paired offscreen slots
 
 	struct PipelineKey {
 		uint32_t colorFormat;

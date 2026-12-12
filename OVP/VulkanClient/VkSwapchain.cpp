@@ -383,26 +383,36 @@ bool VkSwapchain::CreateFrameResources()
 			VkLogErr("Frame sync creation (frame %u) failed", i);
 			return false;
 		}
+
+		if (vkCreateCommandPool(ctx->Device(), &cpci, nullptr, &frames[i].offscreenPool) != VK_SUCCESS) {
+			VkLogErr("vkCreateCommandPool (offscreen %u) failed", i);
+			return false;
+		}
+
+		cbai.commandPool = frames[i].offscreenPool;
+		if (vkAllocateCommandBuffers(ctx->Device(), &cbai, &frames[i].cmdOffscreen) != VK_SUCCESS) {
+			VkLogErr("vkAllocateCommandBuffers (offscreen %u) failed", i);
+			return false;
+		}
 	}
 
-	if (vkCreateCommandPool(ctx->Device(), &cpci, nullptr, &offscreenPool) != VK_SUCCESS) {
-		VkLogErr("vkCreateCommandPool (offscreen) failed");
-		return false;
-	}
-
-	VkCommandBufferAllocateInfo cbai{};
-	cbai.sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-	cbai.commandPool        = offscreenPool;
-	cbai.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-	cbai.commandBufferCount = 1;
-	if (vkAllocateCommandBuffers(ctx->Device(), &cbai, &cmdOffscreen) != VK_SUCCESS ||
-		vkCreateFence(ctx->Device(), &fci, nullptr, &offscreenFence) != VK_SUCCESS)
-	{
-		VkLogErr("Offscreen command stream creation failed");
+	if (vkCreateFence(ctx->Device(), &fci, nullptr, &offscreenFence) != VK_SUCCESS) {
+		VkLogErr("Offscreen sync fence creation failed");
 		return false;
 	}
 
 	return true;
+}
+
+void VkSwapchain::DrainDeferredStaging(std::vector<DeferredBuffer> &buffers)
+{
+	if (ctx && ctx->Allocator() != VK_NULL_HANDLE) {
+		for (const DeferredBuffer &db : buffers) {
+			if (db.buf != VK_NULL_HANDLE)
+				vmaDestroyBuffer(ctx->Allocator(), db.buf, db.alloc);
+		}
+	}
+	buffers.clear();
 }
 
 void VkSwapchain::DestroyFrameResources()
@@ -414,29 +424,18 @@ void VkSwapchain::DestroyFrameResources()
 		vkDestroyFence(ctx->Device(), offscreenFence, nullptr);
 		offscreenFence = VK_NULL_HANDLE;
 	}
-	if (ctx->Allocator() != VK_NULL_HANDLE) {
-		for (const DeferredBuffer &db : offscreenDeferredStaging) {
-			if (db.buf != VK_NULL_HANDLE)
-				vmaDestroyBuffer(ctx->Allocator(), db.buf, db.alloc);
-		}
-	}
-	offscreenDeferredStaging.clear();
-	if (offscreenPool != VK_NULL_HANDLE) {
-		vkDestroyCommandPool(ctx->Device(), offscreenPool, nullptr);
-		offscreenPool = VK_NULL_HANDLE;
-		cmdOffscreen = VK_NULL_HANDLE;
-	}
-	offscreenRecording = false;
-	offscreenHasWork = false;
 
 	for (uint32_t i = 0; i < kMaxFramesInFlight; ++i) {
-		if (ctx->Allocator() != VK_NULL_HANDLE) {
-			for (const DeferredBuffer &db : frames[i].deferredStaging) {
-				if (db.buf != VK_NULL_HANDLE)
-					vmaDestroyBuffer(ctx->Allocator(), db.buf, db.alloc);
-			}
+		DrainDeferredStaging(frames[i].offscreenDeferredStaging);
+		if (frames[i].offscreenPool != VK_NULL_HANDLE) {
+			vkDestroyCommandPool(ctx->Device(), frames[i].offscreenPool, nullptr);
+			frames[i].offscreenPool = VK_NULL_HANDLE;
+			frames[i].cmdOffscreen = VK_NULL_HANDLE;
 		}
-		frames[i].deferredStaging.clear();
+		frames[i].offscreenRecording = false;
+		frames[i].offscreenHasWork = false;
+
+		DrainDeferredStaging(frames[i].deferredStaging);
 		if (frames[i].inFlight != VK_NULL_HANDLE) {
 			vkDestroyFence(ctx->Device(), frames[i].inFlight, nullptr);
 			frames[i].inFlight = VK_NULL_HANDLE;
@@ -524,24 +523,37 @@ void VkSwapchain::TransitionDepthLayout(
 
 VkCommandBuffer VkSwapchain::OffscreenCommandBuffer()
 {
-	if (!ctx || cmdOffscreen == VK_NULL_HANDLE)
+	if (!ctx)
 		return VK_NULL_HANDLE;
 
-	if (!offscreenRecording) {
-		vkResetCommandPool(ctx->Device(), offscreenPool, 0);
-		++offscreenGeneration;
+	FrameSync &f = frames[currentFrame];
+	if (f.cmdOffscreen == VK_NULL_HANDLE)
+		return VK_NULL_HANDLE;
+
+	if (!f.offscreenRecording) {
+		// Wait on f.inFlight before reusing this slot's offscreen pool / Pad+Blit arenas,
+		// unless BeginFrame() already waited and reset f.inFlight for the active frame.
+		if (!frameRecording &&
+			vkWaitForFences(ctx->Device(), 1, &f.inFlight, VK_TRUE, UINT64_MAX) != VK_SUCCESS)
+		{
+			return VK_NULL_HANDLE;
+		}
+
+		DrainDeferredStaging(f.offscreenDeferredStaging);
+		vkResetCommandPool(ctx->Device(), f.offscreenPool, 0);
+		++f.offscreenGeneration;
 
 		VkCommandBufferBeginInfo cbbi{};
 		cbbi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
 		cbbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-		if (vkBeginCommandBuffer(cmdOffscreen, &cbbi) != VK_SUCCESS)
+		if (vkBeginCommandBuffer(f.cmdOffscreen, &cbbi) != VK_SUCCESS)
 			return VK_NULL_HANDLE;
 
-		offscreenRecording = true;
+		f.offscreenRecording = true;
 	}
 
-	offscreenHasWork = true;
-	return cmdOffscreen;
+	f.offscreenHasWork = true;
+	return f.cmdOffscreen;
 }
 
 void VkSwapchain::DeferStagingFree(VkBuffer buf, VmaAllocation alloc)
@@ -551,32 +563,34 @@ void VkSwapchain::DeferStagingFree(VkBuffer buf, VmaAllocation alloc)
 	if (frameRecording)
 		frames[currentFrame].deferredStaging.push_back({ buf, alloc });
 	else
-		offscreenDeferredStaging.push_back({ buf, alloc });
+		frames[currentFrame].offscreenDeferredStaging.push_back({ buf, alloc });
 }
 
 bool VkSwapchain::FlushOffscreenCommands()
 {
-	if (!ctx || !offscreenRecording)
+	if (!ctx)
 		return true;
 
-	offscreenRecording = false;
-	if (!offscreenHasWork) {
-		vkEndCommandBuffer(cmdOffscreen);
-		for (const DeferredBuffer &db : offscreenDeferredStaging)
-			vmaDestroyBuffer(ctx->Allocator(), db.buf, db.alloc);
-		offscreenDeferredStaging.clear();
+	FrameSync &f = frames[currentFrame];
+	if (!f.offscreenRecording)
+		return true;
+
+	f.offscreenRecording = false;
+	if (!f.offscreenHasWork) {
+		vkEndCommandBuffer(f.cmdOffscreen);
+		DrainDeferredStaging(f.offscreenDeferredStaging);
 		return true;
 	}
-	offscreenHasWork = false;
+	f.offscreenHasWork = false;
 
-	if (vkEndCommandBuffer(cmdOffscreen) != VK_SUCCESS)
+	if (vkEndCommandBuffer(f.cmdOffscreen) != VK_SUCCESS)
 		return false;
 
 	vkResetFences(ctx->Device(), 1, &offscreenFence);
 
 	VkCommandBufferSubmitInfo cmdInfo{};
 	cmdInfo.sType         = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
-	cmdInfo.commandBuffer = cmdOffscreen;
+	cmdInfo.commandBuffer = f.cmdOffscreen;
 
 	VkSubmitInfo2 submit{};
 	submit.sType                  = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
@@ -589,11 +603,8 @@ bool VkSwapchain::FlushOffscreenCommands()
 	}
 
 	const bool ok = vkWaitForFences(ctx->Device(), 1, &offscreenFence, VK_TRUE, UINT64_MAX) == VK_SUCCESS;
-	if (ok) {
-		for (const DeferredBuffer &db : offscreenDeferredStaging)
-			vmaDestroyBuffer(ctx->Allocator(), db.buf, db.alloc);
-		offscreenDeferredStaging.clear();
-	}
+	if (ok)
+		DrainDeferredStaging(f.offscreenDeferredStaging);
 	return ok;
 }
 
@@ -683,17 +694,19 @@ bool VkSwapchain::BeginFrame(HWND hWnd)
 	if (frameRecording)
 		return true;
 
-	FlushOffscreenCommands();
-
-	if (hWnd && IsIconic(hWnd))
+	if (hWnd && IsIconic(hWnd)) {
+		FlushOffscreenCommands();
 		return false;
+	}
 
 	RECT rc{};
 	if (hWnd && GetClientRect(hWnd, &rc)) {
 		const uint32_t clientW = (rc.right > rc.left) ? (uint32_t)(rc.right - rc.left) : 0;
 		const uint32_t clientH = (rc.bottom > rc.top) ? (uint32_t)(rc.bottom - rc.top) : 0;
-		if (clientW == 0 || clientH == 0)
+		if (clientW == 0 || clientH == 0) {
+			FlushOffscreenCommands();
 			return false;
+		}
 		if (needsRecreate || clientW != swapchain.extent.width || clientH != swapchain.extent.height) {
 			if (!Recreate(clientW, clientH))
 				return false;
@@ -704,9 +717,9 @@ bool VkSwapchain::BeginFrame(HWND hWnd)
 	if (vkWaitForFences(ctx->Device(), 1, &f.inFlight, VK_TRUE, UINT64_MAX) != VK_SUCCESS)
 		return false;
 
-	for (const DeferredBuffer &db : f.deferredStaging)
-		vmaDestroyBuffer(ctx->Allocator(), db.buf, db.alloc);
-	f.deferredStaging.clear();
+	DrainDeferredStaging(f.deferredStaging);
+	if (!f.offscreenRecording)
+		DrainDeferredStaging(f.offscreenDeferredStaging);
 
 	VkResult acqRes = vkAcquireNextImageKHR(
 		ctx->Device(), swapchain.swapchain, UINT64_MAX,
@@ -1147,9 +1160,26 @@ bool VkSwapchain::Present(HWND hWnd)
 	waitSem.semaphore = f.imageAvailable;
 	waitSem.stageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
 
-	VkCommandBufferSubmitInfo cmdInfo{};
-	cmdInfo.sType         = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
-	cmdInfo.commandBuffer = f.cmd;
+	VkCommandBufferSubmitInfo cmdInfos[2]{};
+	uint32_t cmdCount = 0;
+	if (f.offscreenRecording) {
+		f.offscreenRecording = false;
+		if (vkEndCommandBuffer(f.cmdOffscreen) != VK_SUCCESS) {
+			VkLogErr("vkEndCommandBuffer (cmdOffscreen) failed");
+			f.offscreenHasWork = false;
+			return false;
+		}
+		if (f.offscreenHasWork) {
+			cmdInfos[cmdCount].sType         = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
+			cmdInfos[cmdCount].commandBuffer = f.cmdOffscreen;
+			++cmdCount;
+		}
+	}
+	f.offscreenHasWork = false;
+
+	cmdInfos[cmdCount].sType         = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
+	cmdInfos[cmdCount].commandBuffer = f.cmd;
+	++cmdCount;
 
 	VkSemaphoreSubmitInfo sigSem{};
 	sigSem.sType     = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
@@ -1160,8 +1190,8 @@ bool VkSwapchain::Present(HWND hWnd)
 	submit.sType                    = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
 	submit.waitSemaphoreInfoCount   = 1;
 	submit.pWaitSemaphoreInfos      = &waitSem;
-	submit.commandBufferInfoCount   = 1;
-	submit.pCommandBufferInfos      = &cmdInfo;
+	submit.commandBufferInfoCount   = cmdCount;
+	submit.pCommandBufferInfos      = cmdInfos;
 	submit.signalSemaphoreInfoCount = 1;
 	submit.pSignalSemaphoreInfos    = &sigSem;
 

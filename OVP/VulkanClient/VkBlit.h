@@ -20,7 +20,7 @@ class VkContext;
  */
 class VkBlitPipeline {
 public:
-	static constexpr uint32_t kNumSlots = 3; // 0..1 = frames in flight, 2 = cmdOffscreen
+	static constexpr uint32_t kNumSlots = 4; // 0..1 = frames in flight, 2..3 = paired offscreen slots
 
 	VkBlitPipeline() = default;
 	~VkBlitPipeline();

@@ -1099,15 +1099,13 @@ void VkPad::EndDrawing()
 
 	if (nativeTarget && didSubmitOnTarget && client.IsValidSurface(nativeTarget)) {
 		VkSwapchain *swap = pipeline.Swapchain();
-		if (swap) {
+		if (swap && (swap->IsFrameRecording() || nativeTarget->GetMipMaps() > 1)) {
 			VkCommandBuffer cmd = swap->ActiveCommandBuffer();
 			if (cmd != VK_NULL_HANDLE) {
 				if (nativeTarget->GetMipMaps() > 1)
 					nativeTarget->RegenerateMipmaps(cmd);
 				else
 					nativeTarget->TransitionToShaderRead(cmd);
-				if (!swap->IsFrameRecording())
-					swap->FlushOffscreenCommands();
 			}
 		}
 	}
@@ -2642,11 +2640,8 @@ bool VkPad::Flush(SURFHANDLE hTarget)
 	hasPendingClearColor = false;
 	hasPendingClearDepth = false;
 
-	if (!swap->IsFrameRecording()) {
-		if (nativeTarget)
-			nativeTarget->TransitionToShaderRead(cmd);
-		swap->FlushOffscreenCommands();
-	}
+	if (!swap->IsFrameRecording() && nativeTarget)
+		nativeTarget->TransitionToShaderRead(cmd);
 
 	return true;
 }

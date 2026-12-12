@@ -23,6 +23,7 @@ public:
 	QuadTreeNode<T> *AddChild(int idx, T *childentry);
 	bool DelChild(int idx);
 	bool DelChildren();
+	bool DelAbove(int lvl);
 
 	QuadTreeNode<T> *Sibling(int idx) const;
 	int Level() const { return entry ? entry->Level() : 0; }
@@ -92,6 +93,24 @@ bool QuadTreeNode<T>::DelChildren()
 	for (int i = 0; i < 4; ++i) {
 		if (child[i]) {
 			if (!DelChild(i))
+				ok = false;
+		}
+	}
+	return ok;
+}
+
+template <class T>
+bool QuadTreeNode<T>::DelAbove(int lvl)
+{
+	if (!entry)
+		return true;
+	if (entry->Level() >= lvl)
+		return DelChildren();
+
+	bool ok = true;
+	for (int i = 0; i < 4; ++i) {
+		if (child[i]) {
+			if (!child[i]->DelAbove(lvl))
 				ok = false;
 		}
 	}

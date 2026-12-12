@@ -75,6 +75,13 @@ union TILEBOUNDS {
 	};
 };
 
+namespace eVkElevMode {
+constexpr int DontCare = 0x0;
+constexpr int Elevated = 0x1;
+constexpr int Spherical = 0x2;
+constexpr int ForcedElevated = 0x3;
+}
+
 struct VkPlanetRenderPrm {
 	int maxlvl = 19;
 	double horizon_excess = 0.0;
@@ -100,13 +107,13 @@ class VkTile {
 public:
 	enum TileState {
 		Invalid   = 0x0000,
-		InQueue   = 0x0001,
-		Loading   = 0x0002,              ///< Worker thread executing LoadCpu()
-		CpuReady  = 0x0004,              ///< CPU staging finished, awaiting main-thread UploadGpu()
-		Inactive  = 0x0008 | TILE_VALID, ///< GPU upload finished, cached in quadtree
-		Active    = 0x0010 | TILE_VALID | TILE_ACTIVE, ///< Subdivided into child tiles
-		Invisible = 0x0020 | TILE_VALID | TILE_ACTIVE, ///< Outside camera view cone or frustum
-		ForRender = 0x0040 | TILE_VALID | TILE_ACTIVE  ///< Leaf tile scheduled for rendering
+		InQueue   = 0x0004,                            ///< Queued for asynchronous CPU load
+		Loading   = 0x0008,                            ///< Worker thread executing LoadCpu()
+		CpuReady  = 0x0010,                            ///< CPU staging finished, awaiting main-thread UploadGpu()
+		Inactive  = 0x0020 | TILE_VALID,               ///< GPU upload finished, cached in quadtree
+		Active    = 0x0040 | TILE_VALID | TILE_ACTIVE, ///< Subdivided into child tiles
+		Invisible = 0x0080 | TILE_VALID | TILE_ACTIVE, ///< Outside camera view cone or frustum
+		ForRender = 0x0100 | TILE_VALID | TILE_ACTIVE  ///< Leaf tile scheduled for rendering
 	};
 
 	VkTile(VkTileManager2Base *mgr, int lvl, int ilat, int ilng);
@@ -119,6 +126,7 @@ public:
 	int Level() const { return lvl; }
 	void GetIndex(int *lng, int *lat) const { if (lng) *lng = ilng; if (lat) *lat = ilat; }
 	bool HasOwnTex() const { return owntex; }
+	VkSurfNative *Tex() const { return tex; }
 	const oapi::FMATRIX4 &WorldMatrixF() const { return mWorld; }
 	const MATRIX4 &WorldMatrixD() const { return dmWorld; }
 
@@ -159,6 +167,7 @@ protected:
 
 	bool GetParentSubTexRange(TEXCRDRANGE2 *subrange) const;
 	bool GetParentOverlayRange(TEXCRDRANGE2 *subrange) const;
+	bool GetParentMicroTexRange(TEXCRDRANGE2 *subrange) const;
 	static oapi::FVECTOR4 SubRangeToVec4(const TEXCRDRANGE2 *subrange);
 
 	std::unique_ptr<VkTileMesh> CreateMesh_quadpatch(
@@ -212,6 +221,7 @@ protected:
 	bool owntex = true;
 	bool ownoverlay = false;
 	bool bMipmaps = false;
+	int imicrolvl = 14;
 };
 
 /**
@@ -267,6 +277,7 @@ public:
 		bool bLights = false;
 		bool bCloudShadow = false;
 		double lightfac = 0.5;
+		DWORD tileLoadFlags = 3;
 	};
 
 	struct RenderPrm {
@@ -305,6 +316,7 @@ public:
 
 	virtual void Prepare(VkCommandBuffer cmd, MATRIX4 &dwmat, bool use_zbuf, const VkPlanetRenderPrm &rprm) = 0;
 	virtual void Render(VkCommandBuffer cmd, MATRIX4 &dwmat, bool use_zbuf, const VkPlanetRenderPrm &rprm) = 0;
+	virtual double GetPreRotation(const VkPlanetRenderPrm &rprm) const { (void)rprm; return 0.0; }
 
 	oapi::VulkanClient *GetClient() const { return gc; }
 	const VkScene *GetScene() const { return scn; }
@@ -315,9 +327,14 @@ public:
 	const std::string &CbodyName() const { return cbodyName; }
 	const std::string &DataDir() const { return dataDir; }
 	const RenderPrm &GetRenderPrm() const { return prm; }
+	static const ConfigPrm &GetConfigPrm() { return cprm; }
 	VkVPlanet *GetPlanetVisual() const { return vplanet; }
 	VkZTreeMgr *ZTreeManager(int i) const { return (i >= 0 && i < 6) ? treeMgr[i].get() : nullptr; }
 
+	void SetElevMode(int mode) { elevMode = mode; }
+	int GetElevMode() const { return elevMode; }
+	int GetPrevElevCount() const { return prevstat.Elev; }
+	int GetPrevSpheCount() const { return prevstat.Sphe; }
 	int TilesAllocatedCount() const { return tilesLoaded; }
 
 protected:
@@ -350,10 +367,10 @@ protected:
 	RenderPrm prm{};
 	std::unique_ptr<VkZTreeMgr> treeMgr[6];
 
-	struct {
+	struct RenderStats {
 		int Elev = 0;
 		int Sphe = 0;
-	} elvstat{};
+	} elvstat{}, prevstat{};
 };
 
 template <class TileType>
@@ -369,6 +386,12 @@ public:
 		VkVPlanet *vp = nullptr);
 	~VkTileManager2() override;
 
+	void InitRootTiles();
+	void ShutdownManager();
+	void Unload(int lvl);
+	TileType *GlobalTile(int lvl) const;
+	VkTile *SearchTile(double lng, double lat, int maxlvl_lim, bool bOwntex) const;
+
 	void SetRenderPrm(MATRIX4 &dwmat, double prerot, bool use_zbuf, const VkPlanetRenderPrm &rprm);
 	void Prepare(VkCommandBuffer cmd, MATRIX4 &dwmat, bool use_zbuf, const VkPlanetRenderPrm &rprm) override;
 	void Render(VkCommandBuffer cmd, MATRIX4 &dwmat, bool use_zbuf, const VkPlanetRenderPrm &rprm) override;
@@ -380,6 +403,7 @@ public:
 
 protected:
 	QuadTreeNode<TileType> *FindNode(int lvl, int ilat, int ilng) const;
+	VkTile *SearchTileSub(QuadTreeNode<TileType> *node, double lng, double lat, int maxlvl_lim, bool bOwntex) const;
 	void ProcessNode(QuadTreeNode<TileType> *node);
 	void MatchEdgesNode(QuadTreeNode<TileType> *node);
 	void RenderNode(VkCommandBuffer cmd, QuadTreeNode<TileType> *node);
@@ -389,7 +413,7 @@ protected:
 	void CheckCoverage(const QuadTreeNode<TileType> *node, double latmin, double latmax, double lngmin, double lngmax, int maxlvl_lim, const TileType **tbuf, int nt, int *nfound) const;
 
 	QuadTreeNode<TileType> *tiletree[2] = { nullptr, nullptr };
-	VkTile *globtile = nullptr;
+	TileType *globtile[3] = { nullptr, nullptr, nullptr };
 };
 
 #endif // !__VKCLIENT_VKTILEMGR2_H

@@ -117,6 +117,7 @@ public:
 	DEVMESHHANDLE GetDevMesh(MESHHANDLE hMesh);
 	bool CanDeferBufferRetire() const { return deferBufferRetire; }
 	void RetireBuffer(VkBuffer buffer, VmaAllocation alloc);
+	void RegisterSurface(VkSurfNative *surf);
 	void RetireSurface(VkSurfNative *surf);
 	uint64_t GetFrameCounter() const { return frameCounter; }
 

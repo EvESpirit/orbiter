@@ -1001,6 +1001,25 @@ void VkSwapchain::EndScenePass()
 		vkCmdEndRendering(frames[currentFrame].cmd);
 }
 
+void VkSwapchain::ClearSceneDepth(float depth)
+{
+	if (!frameRecording || depthView == VK_NULL_HANDLE)
+		return;
+
+	VkClearAttachment att{};
+	att.aspectMask                  = VK_IMAGE_ASPECT_DEPTH_BIT;
+	att.clearValue.depthStencil.depth   = depth;
+	att.clearValue.depthStencil.stencil = 0;
+
+	VkClearRect rect{};
+	rect.rect.offset    = { 0, 0 };
+	rect.rect.extent    = sceneExtent;
+	rect.baseArrayLayer = 0;
+	rect.layerCount     = 1;
+
+	vkCmdClearAttachments(frames[currentFrame].cmd, 1, &att, 1, &rect);
+}
+
 bool VkSwapchain::BeginSceneOverlayPass()
 {
 	if (!frameRecording || sceneView == VK_NULL_HANDLE)

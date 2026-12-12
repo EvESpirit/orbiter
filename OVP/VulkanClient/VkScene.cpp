@@ -8,6 +8,8 @@
 #include "VkScene.h"
 #include "VkCelSphere.h"
 #include "VkMeshRenderer.h"
+#include "VkPlanetRenderer.h"
+#include "VkVPlanet.h"
 #include "VkVVessel.h"
 #include "VulkanClient.h"
 #include "VkSwapchain.h"
@@ -33,7 +35,9 @@ VkScene::VkScene(oapi::VulkanClient *client, DWORD w, DWORD h)
 
 VkScene::~VkScene()
 {
+	planetList.clear();
 	DeleteAllVisuals();
+	planetRenderer.reset();
 	meshRenderer.reset();
 	celSphere.reset();
 }
@@ -83,6 +87,18 @@ void VkScene::Initialise()
 				VkLogWarn("VkScene: VkMeshRenderer initialisation failed");
 				meshRenderer.reset();
 			}
+
+			planetRenderer = std::make_unique<VkPlanetRenderer>();
+			if (!planetRenderer->Init(*gc, *swap)) {
+				VkLogWarn("VkScene: VkPlanetRenderer initialisation failed");
+				planetRenderer.reset();
+			}
+		}
+
+		const DWORD nGbody = oapiGetGbodyCount();
+		for (DWORD i = 0; i < nGbody; ++i) {
+			if (OBJHANDLE hBody = oapiGetGbodyByIndex(int(i)))
+				CheckVisual(hBody);
 		}
 	}
 }
@@ -317,8 +333,10 @@ void VkScene::Update()
 	}
 
 	for (VOBJREC *pv = vobjFirst; pv; pv = pv->next) {
-		if (pv->vobj)
+		if (pv->vobj) {
 			pv->vobj->Update(true);
+			pv->vobj->CheckResolution();
+		}
 	}
 }
 
@@ -332,27 +350,28 @@ float VkScene::ComputeNearClipPlane()
 		VkVObject *vo = pv->vobj;
 		if (!vo || !vo->IsActive() || vo->bOmit)
 			continue;
+		if (vo->Type() == OBJTP_PLANET || vo->Type() == OBJTP_STAR)
+			continue;
 
 		float zmin = 1e9f, zmax = 0.0f, dmin = 1e9f;
 		if (vo->GetMinMaxDistance(&zmin, &zmax, &dmin)) {
 			nearpt = std::min(nearpt, zmin);
 			farpt = std::max(farpt, zmax);
 			neardist = std::min(neardist, dmin);
-		} else if (vo->Type() == OBJTP_PLANET || vo->Type() == OBJTP_STAR) {
-			const float cdist = float(vo->CamDist());
-			const float rad = float(vo->GetSize());
-			if (cdist > rad) {
-				nearpt = std::min(nearpt, cdist - rad);
-				farpt = std::max(farpt, cdist + rad);
-				neardist = std::min(neardist, cdist - rad);
-			}
 		}
 	}
 
-	if (nearpt >= 1e8f)
-		return 1.0f;
+	float znear = (nearpt >= 1e8f)
+		? 1.0f
+		: VkNearPlane(nearpt, farpt, neardist, &Camera.mProj, false);
 
-	return VkNearPlane(nearpt, farpt, neardist, &Camera.mProj, false);
+	double camAGL = Camera.elev;
+	if (Camera.hObj_proxy && oapiGetObjectType(Camera.hObj_proxy) == OBJTP_PLANET)
+		camAGL -= oapiSurfaceElevation(Camera.hObj_proxy, Camera.lng, Camera.lat);
+	if (camAGL <= 10.0)
+		znear = std::min(znear, std::max(0.25f, float(camAGL * 0.4)));
+
+	return znear;
 }
 
 bool VkScene::UpdateCamVis()
@@ -366,6 +385,7 @@ bool VkScene::UpdateCamVis()
 		DWORD(std::clamp(sky_color.z * 255.0, 0.0, 255.0));
 
 	RenderList.clear();
+	planetList.clear();
 
 	const bool bInternal = oapiCameraInternal();
 	const OBJHANDLE hFocus = oapiGetFocusObject();
@@ -381,10 +401,18 @@ bool VkScene::UpdateCamVis()
 		if (!vo->IsActive())
 			vo->Activate(true);
 		vo->ReOrigin(Camera.pos);
-		const bool vis = vo->IsVisible() || (bInternal && vo->Object() == hFocus);
+		const bool isCelestial = (vo->Type() == OBJTP_PLANET || vo->Type() == OBJTP_STAR);
+		const bool nearSurface = (vo->Type() == OBJTP_PLANET && vo->CamDist() < vo->GetSize() + 1e5);
+		const bool vis = vo->IsVisible() || (bInternal && vo->Object() == hFocus) || nearSurface;
 		if (vis && vo->Type() == OBJTP_VESSEL)
 			RenderList.push_back(vo);
+		else if (vis && isCelestial)
+			planetList.push_back(vo);
 	}
+
+	std::sort(planetList.begin(), planetList.end(), [](const VkVObject *a, const VkVObject *b) {
+		return a->CamDist() > b->CamDist();
+	});
 
 	const float znear = ComputeNearClipPlane();
 	SetCameraFrustumLimits(znear, std::max(1e6f, float(Camera.alt_proxy * 2.0 + 1e6)));
@@ -418,10 +446,12 @@ void VkScene::RenderMainScene(VkSwapchain &swapchain)
 	if (canRecord) {
 		if (meshRenderer)
 			meshRenderer->BeginFrame(frameIdx);
+		if (planetRenderer)
+			planetRenderer->BeginFrame(frameIdx);
 
-		for (VOBJREC *pv = vobjFirst; pv; pv = pv->next) {
-			if (pv->vobj && pv->type == OBJTP_STAR && pv->vobj->IsActive())
-				pv->vobj->PrepareRender(cmd, frameIdx, false);
+		for (VkVObject *vo : planetList) {
+			if (vo && vo->IsActive())
+				vo->PrepareRender(cmd, frameIdx, false);
 		}
 		for (VkVObject *vo : RenderList) {
 			if (vo)
@@ -433,16 +463,44 @@ void VkScene::RenderMainScene(VkSwapchain &swapchain)
 		{ float(sky_color.x), float(sky_color.y), float(sky_color.z), 1.0f }
 	};
 
+	double camAGL = Camera.elev;
+	if (Camera.hObj_proxy && oapiGetObjectType(Camera.hObj_proxy) == OBJTP_PLANET)
+		camAGL -= oapiSurfaceElevation(Camera.hObj_proxy, Camera.lng, Camera.lat);
+	const bool bSplitDepth = (camAGL > 2e3);
+
 	if (swapchain.BeginScenePass(true, clearCol, true, 1.0f, true)) {
 		if (celSphere)
 			celSphere->Render(cmd);
 
-		PushCameraFrustumLimits(1.0f, 1e6f);
-		for (VOBJREC *pv = vobjFirst; pv; pv = pv->next) {
-			if (pv->vobj && pv->type == OBJTP_STAR && pv->vobj->IsActive())
-				pv->vobj->Render(cmd);
+		if (bSplitDepth) {
+			const float pNear = std::min(1e3f, std::max(100.0f, float(camAGL * 0.25)));
+			PushCameraFrustumLimits(pNear, 3e8f);
+			for (VkVObject *vo : planetList) {
+				if (!vo || !vo->IsActive())
+					continue;
+				if (vo->Type() == OBJTP_STAR) {
+					PushCameraFrustumLimits(1.0f, 1e6f);
+					vo->Render(cmd);
+					PopCameraFrustumLimits();
+				} else {
+					vo->Render(cmd);
+				}
+			}
+			PopCameraFrustumLimits();
+			swapchain.ClearSceneDepth(1.0f);
+		} else {
+			for (VkVObject *vo : planetList) {
+				if (!vo || !vo->IsActive())
+					continue;
+				if (vo->Type() == OBJTP_STAR) {
+					PushCameraFrustumLimits(1.0f, 1e6f);
+					vo->Render(cmd);
+					PopCameraFrustumLimits();
+				} else {
+					vo->Render(cmd);
+				}
+			}
 		}
-		PopCameraFrustumLimits();
 
 		for (VkVObject *vo : RenderList) {
 			if (auto *vessel = dynamic_cast<VkVVessel *>(vo))

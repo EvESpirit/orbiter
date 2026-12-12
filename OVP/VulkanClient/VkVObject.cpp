@@ -6,6 +6,7 @@
 // ==============================================================
 
 #include "VkVObject.h"
+#include "VkVPlanet.h"
 #include "VkVStar.h"
 #include "VkVVessel.h"
 #include "VkTileMgr2.h"
@@ -21,6 +22,7 @@ void VkVObject::GlobalInit(oapi::VulkanClient *gclient)
 {
 	gc = gclient;
 	VkTileManager2Base::GlobalInit(gc);
+	VkVPlanet::GlobalInit(gc);
 	VkVStar::GlobalInit(gc);
 	VkVVessel::GlobalInit(gc);
 }
@@ -29,6 +31,7 @@ void VkVObject::GlobalExit()
 {
 	VkVStar::GlobalExit(gc);
 	VkVVessel::GlobalExit(gc);
+	VkVPlanet::GlobalExit(gc);
 	VkTileManager2Base::GlobalExit();
 	gc = nullptr;
 }
@@ -39,6 +42,8 @@ VkVObject *VkVObject::Create(OBJHANDLE _hObj, const VkScene *scene)
 		switch (oapiGetObjectType(_hObj)) {
 		case OBJTP_VESSEL:
 			return new VkVVessel(_hObj, scene);
+		case OBJTP_PLANET:
+			return new VkVPlanet(_hObj, scene);
 		case OBJTP_STAR:
 			return new VkVStar(_hObj, scene);
 		default:

@@ -32,6 +32,12 @@ VkTileManager2<TileType>::VkTileManager2(
 template <class TileType>
 VkTileManager2<TileType>::~VkTileManager2()
 {
+	ShutdownManager();
+}
+
+template <class TileType>
+void VkTileManager2<TileType>::ShutdownManager()
+{
 	if (loader)
 		loader->WaitUntilIdle(this);
 
@@ -41,10 +47,81 @@ VkTileManager2<TileType>::~VkTileManager2()
 			tiletree[i] = nullptr;
 		}
 	}
-	if (globtile) {
-		delete globtile;
-		globtile = nullptr;
+	for (int i = 0; i < 3; ++i) {
+		if (globtile[i]) {
+			delete globtile[i];
+			globtile[i] = nullptr;
+		}
 	}
+}
+
+template <class TileType>
+void VkTileManager2<TileType>::InitRootTiles()
+{
+	for (int i = 0; i < 3; ++i) {
+		if (!globtile[i]) {
+			globtile[i] = new TileType(this, i - 3, 0, 0);
+			LoadTileSync(globtile[i]);
+		}
+	}
+	for (int i = 0; i < 2; ++i) {
+		if (!tiletree[i]) {
+			auto *rootTile = new TileType(this, 0, 0, i);
+			tiletree[i] = new QuadTreeNode<TileType>(nullptr, rootTile);
+			LoadTileSync(rootTile);
+		}
+	}
+}
+
+template <class TileType>
+void VkTileManager2<TileType>::Unload(int lvl)
+{
+	if (loader)
+		loader->WaitUntilIdle(this);
+	for (int i = 0; i < 2; ++i) {
+		if (tiletree[i])
+			tiletree[i]->DelAbove(lvl);
+	}
+}
+
+template <class TileType>
+TileType *VkTileManager2<TileType>::GlobalTile(int lvl) const
+{
+	const int idx = lvl + 3;
+	return (idx >= 0 && idx < 3) ? globtile[idx] : nullptr;
+}
+
+template <class TileType>
+VkTile *VkTileManager2<TileType>::SearchTile(double lng, double lat, int maxlvl_lim, bool bOwntex) const
+{
+	static constexpr double kPi = 3.14159265358979323846;
+	static constexpr double kPi2 = kPi * 2.0;
+	while (lng < -kPi) lng += kPi2;
+	while (lng >= kPi) lng -= kPi2;
+	QuadTreeNode<TileType> *root = (lng < 0.0) ? tiletree[0] : tiletree[1];
+	return SearchTileSub(root, lng, lat, maxlvl_lim, bOwntex);
+}
+
+template <class TileType>
+VkTile *VkTileManager2<TileType>::SearchTileSub(QuadTreeNode<TileType> *node, double lng, double lat, int maxlvl_lim, bool bOwntex) const
+{
+	if (!node || !node->Entry())
+		return nullptr;
+
+	TileType *tile = node->Entry();
+	if (tile->lvl < maxlvl_lim) {
+		const double midlat = 0.5 * (tile->bnd.minlat + tile->bnd.maxlat);
+		const double midlng = 0.5 * (tile->bnd.minlng + tile->bnd.maxlng);
+		const int cidx = (lat < midlat ? 2 : 0) + (lng >= midlng ? 1 : 0);
+		QuadTreeNode<TileType> *child = node->Child(cidx);
+		if (child && child->Entry() && (child->Entry()->state & TILE_VALID)) {
+			if (!bOwntex || child->Entry()->owntex) {
+				if (VkTile *sub = SearchTileSub(child, lng, lat, maxlvl_lim, bOwntex))
+					return sub;
+			}
+		}
+	}
+	return (tile->state & TILE_VALID) ? tile : nullptr;
 }
 
 template <class TileType>
@@ -69,21 +146,33 @@ QuadTreeNode<TileType> *VkTileManager2<TileType>::FindNode(int lvl, int ilat, in
 {
 	if (lvl < 0)
 		return nullptr;
-	if (lvl == 0) {
-		if (ilng < 0 || ilng > 1)
-			return nullptr;
-		return tiletree[ilng];
-	}
 
-	const int plvl = lvl - 1;
-	const int pilat = ilat >> 1;
-	const int pilng = ilng >> 1;
-	QuadTreeNode<TileType> *pnode = FindNode(plvl, pilat, pilng);
-	if (!pnode)
+	const int nlng = 2 << lvl;
+	if (ilng < 0)
+		ilng += nlng;
+	else if (ilng >= nlng)
+		ilng -= nlng;
+
+	const int nlat = 1 << lvl;
+	if (ilat < 0 || ilat >= nlat)
 		return nullptr;
 
-	const int cidx = ((ilat & 1) << 1) + (ilng & 1);
-	return pnode->Child(cidx);
+	QuadTreeNode<TileType> *node = tiletree[(ilng >> lvl) & 1];
+	for (int i = lvl - 1; i >= 0 && node && node->Entry(); --i) {
+		if (node->Entry()->state == VkTile::ForRender)
+			return node;
+		if (node->Entry()->state == VkTile::Invisible)
+			return nullptr;
+		const int sublat = (ilat >> i) & 1;
+		const int sublng = (ilng >> i) & 1;
+		const int subidx = (sublat << 1) + sublng;
+		QuadTreeNode<TileType> *child = node->Child(subidx);
+		if (child && child->Entry() && (child->Entry()->state & TILE_ACTIVE))
+			node = child;
+		else
+			break;
+	}
+	return node;
 }
 
 template <class TileType>
@@ -208,7 +297,7 @@ void VkTileManager2<TileType>::ProcessNode(QuadTreeNode<TileType> *node)
 			if (tile->IsElevated()) ++elvstat.Elev;
 			else ++elvstat.Sphe;
 
-			if (elevMode == 1 && !tile->IsElevated()) {
+			if (elevMode == eVkElevMode::ForcedElevated && !tile->IsElevated()) {
 				if (elevModeLvl == 0)
 					elevModeLvl = lvl + 1;
 				bStepDown = (elevModeLvl >= lvl);
@@ -308,14 +397,16 @@ template <class TileType>
 void VkTileManager2<TileType>::Prepare(VkCommandBuffer cmd, MATRIX4 &dwmat, bool use_zbuf, const VkPlanetRenderPrm &rprm)
 {
 	FlushUploads(cmd, 8);
-	SetRenderPrm(dwmat, 0.0, use_zbuf, rprm);
+	SetRenderPrm(dwmat, GetPreRotation(rprm), use_zbuf, rprm);
 
+	prevstat = elvstat;
 	elvstat.Elev = 0;
 	elvstat.Sphe = 0;
 
 	if (scn && scn->GetRenderPass() == RENDERPASS_MAINSCENE) {
 		elevModeLvl = 0;
-		elevMode = (tiletree[0] && tiletree[0]->Entry() && tiletree[0]->Entry()->GetElevationMode() == 1) ? 1 : 0;
+		if (tiletree[0] && tiletree[0]->Entry() && tiletree[0]->Entry()->GetElevationMode() == eVkElevMode::ForcedElevated)
+			elevMode = eVkElevMode::ForcedElevated;
 	}
 
 	for (int i = 0; i < 2; ++i) {

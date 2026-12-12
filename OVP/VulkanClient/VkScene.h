@@ -14,6 +14,7 @@
 #include <list>
 #include <memory>
 #include <stack>
+#include <vector>
 
 namespace oapi {
 class VulkanClient;
@@ -21,6 +22,7 @@ class VulkanClient;
 class VkSwapchain;
 class VkCelSphere;
 class VkMeshRenderer;
+class VkPlanetRenderer;
 
 #define RENDERPASS_UNKNOWN      0x0000
 #define RENDERPASS_MAINSCENE    0x0001
@@ -115,6 +117,7 @@ public:
 	oapi::VulkanClient *GetClient() const { return gc; }
 	VkCelSphere *GetCelSphere() const { return celSphere.get(); }
 	VkMeshRenderer *GetMeshRenderer() const { return meshRenderer.get(); }
+	VkPlanetRenderer *GetPlanetRenderer() const { return planetRenderer.get(); }
 
 	void NewVessel(OBJHANDLE hVessel);
 	void DeleteVessel(OBJHANDLE hVessel);
@@ -196,6 +199,7 @@ private:
 	VOBJREC *vobjLast = nullptr;
 
 	std::list<VkVObject *> RenderList;
+	std::vector<VkVObject *> planetList;
 	std::stack<CAMERA> CameraStack;
 	std::stack<FRUSTUM> FrustumStack;
 	std::stack<DWORD> PassStack;
@@ -207,6 +211,7 @@ private:
 	DWORD bg_rgba = 0xFF000000;
 	std::unique_ptr<VkCelSphere> celSphere;
 	std::unique_ptr<VkMeshRenderer> meshRenderer;
+	std::unique_ptr<VkPlanetRenderer> planetRenderer;
 };
 
 #endif // !__VKCLIENT_VKSCENE_H

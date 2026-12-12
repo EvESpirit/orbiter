@@ -76,7 +76,7 @@ VkTile::VkTile(VkTileManager2Base *mgr_, int lvl_, int ilat_, int ilng_)
 	, overlayrange(kFullRange)
 	, cnt(Centre())
 {
-	const double f = 1.0 / double(1 << lvl);
+	const double f = 1.0 / double(lvl >= 0 ? (1 << lvl) : 1);
 	const double x = kPi * (0.5 - double(ilat + 1) * f);
 	width = float(kPi * std::cos(x) * f);
 	height = float(kPi * f);
@@ -95,7 +95,10 @@ VkTile::~VkTile()
 		mesh->Destroy(mgr ? mgr->GetClient() : nullptr, ctx);
 		mesh.reset();
 	}
-	ReleaseTileSurface(tex);
+	if (owntex)
+		ReleaseTileSurface(tex);
+	else
+		tex = nullptr;
 	ReleaseTileSurface(overlay);
 }
 
@@ -164,7 +167,11 @@ VkSurfNative *VkTile::CreateTextureFromBytes(
 	if (!bMipmaps)
 		surfFlags |= OAPISURFACE_NOMIPMAPS;
 
-	return VkSurfNative::LoadFromDdsMemory(*ctx, *swap, ddsBytes.data(), ddsBytes.size(), debugName, surfFlags);
+	VkSurfNative *surf = VkSurfNative::LoadFromDdsMemory(
+		*ctx, *swap, ddsBytes.data(), ddsBytes.size(), debugName, surfFlags);
+	if (surf)
+		gc.RegisterSurface(surf);
+	return surf;
 }
 
 bool VkTile::InView(const MATRIX4 &transform) const
@@ -200,8 +207,8 @@ VECTOR3 VkTile::Centre() const
 {
 	const int nlng = (lvl >= 0 ? 2 << lvl : 1);
 	const int nlat = (lvl >= 0 ? 1 << lvl : 1);
-	const double minlat = kPi * double(nlat / 2 - ilat - 1) / double(nlat);
-	const double maxlat = kPi * double(nlat / 2 - ilat) / double(nlat);
+	const double minlat = kPi * (0.5 * double(nlat) - double(ilat) - 1.0) / double(nlat);
+	const double maxlat = kPi * (0.5 * double(nlat) - double(ilat)) / double(nlat);
 	const double lat = 0.5 * (minlat + maxlat);
 	const double lng = kPi2 * (double(ilng) + 0.5) / double(nlng) - kPi;
 	const double clat = std::cos(lat);
@@ -212,8 +219,8 @@ void VkTile::Extents(double *latmin, double *latmax, double *lngmin, double *lng
 {
 	const int nlng = (lvl >= 0 ? 2 << lvl : 1);
 	const int nlat = (lvl >= 0 ? 1 << lvl : 1);
-	if (latmin) *latmin = kPi * double(nlat / 2 - ilat - 1) / double(nlat);
-	if (latmax) *latmax = kPi * double(nlat / 2 - ilat) / double(nlat);
+	if (latmin) *latmin = kPi * (0.5 * double(nlat) - double(ilat) - 1.0) / double(nlat);
+	if (latmax) *latmax = kPi * (0.5 * double(nlat) - double(ilat)) / double(nlat);
 	if (lngmin) *lngmin = kPi2 * double(ilng) / double(nlng) - kPi;
 	if (lngmax) *lngmax = kPi2 * double(ilng + 1) / double(nlng) - kPi;
 }
@@ -230,26 +237,23 @@ bool VkTile::GetParentSubTexRange(TEXCRDRANGE2 *subrange) const
 	if (!subrange)
 		return false;
 
-	*subrange = kFullRange;
-	const VkTile *cur = this;
-	if (!cur || cur->lvl <= 0)
+	const VkTile *parent = GetParent();
+	if (!parent)
 		return false;
 
-	while (cur && cur->lvl > 0) {
-		const VkTile *p = cur->GetParent();
-		if (!p)
-			return false;
-
-		const float halfU = 0.5f * (subrange->tumax - subrange->tumin);
-		const float halfV = 0.5f * (subrange->tvmax - subrange->tvmin);
-		subrange->tumin = (cur->ilng & 1 ? 0.5f : 0.0f) + 0.5f * subrange->tumin;
-		subrange->tumax = subrange->tumin + halfU;
-		subrange->tvmin = (cur->ilat & 1 ? 0.5f : 0.0f) + 0.5f * subrange->tvmin;
-		subrange->tvmax = subrange->tvmin + halfV;
-
-		cur = p;
-		if (cur->owntex)
-			return true;
+	if (!(ilat & 1)) {
+		subrange->tvmin = parent->texrange.tvmin;
+		subrange->tvmax = (parent->texrange.tvmin + parent->texrange.tvmax) * 0.5f;
+	} else {
+		subrange->tvmin = (parent->texrange.tvmin + parent->texrange.tvmax) * 0.5f;
+		subrange->tvmax = parent->texrange.tvmax;
+	}
+	if (!(ilng & 1)) {
+		subrange->tumin = parent->texrange.tumin;
+		subrange->tumax = (parent->texrange.tumin + parent->texrange.tumax) * 0.5f;
+	} else {
+		subrange->tumin = (parent->texrange.tumin + parent->texrange.tumax) * 0.5f;
+		subrange->tumax = parent->texrange.tumax;
 	}
 	return true;
 }
@@ -259,28 +263,61 @@ bool VkTile::GetParentOverlayRange(TEXCRDRANGE2 *subrange) const
 	if (!subrange)
 		return false;
 
-	*subrange = kFullRange;
-	const VkTile *cur = this;
-	if (!cur || cur->lvl <= 0)
+	const VkTile *parent = GetParent();
+	if (!parent)
 		return false;
 
-	while (cur && cur->lvl > 0) {
-		const VkTile *p = cur->GetParent();
-		if (!p)
-			return false;
-
-		const float halfU = 0.5f * (subrange->tumax - subrange->tumin);
-		const float halfV = 0.5f * (subrange->tvmax - subrange->tvmin);
-		subrange->tumin = (cur->ilng & 1 ? 0.5f : 0.0f) + 0.5f * subrange->tumin;
-		subrange->tumax = subrange->tumin + halfU;
-		subrange->tvmin = (cur->ilat & 1 ? 0.5f : 0.0f) + 0.5f * subrange->tvmin;
-		subrange->tvmax = subrange->tvmin + halfV;
-
-		cur = p;
-		if (cur->ownoverlay)
-			return true;
+	if (!(ilat & 1)) {
+		subrange->tvmin = parent->overlayrange.tvmin;
+		subrange->tvmax = (parent->overlayrange.tvmin + parent->overlayrange.tvmax) * 0.5f;
+	} else {
+		subrange->tvmin = (parent->overlayrange.tvmin + parent->overlayrange.tvmax) * 0.5f;
+		subrange->tvmax = parent->overlayrange.tvmax;
 	}
-	return false;
+	if (!(ilng & 1)) {
+		subrange->tumin = parent->overlayrange.tumin;
+		subrange->tumax = (parent->overlayrange.tumin + parent->overlayrange.tumax) * 0.5f;
+	} else {
+		subrange->tumin = (parent->overlayrange.tumin + parent->overlayrange.tumax) * 0.5f;
+		subrange->tumax = parent->overlayrange.tumax;
+	}
+	return true;
+}
+
+bool VkTile::GetParentMicroTexRange(TEXCRDRANGE2 *subrange) const
+{
+	if (!subrange)
+		return false;
+
+	const int dlev = imicrolvl - lvl;
+	if (dlev >= 0) {
+		const float f = float(1 << dlev);
+		subrange->tumin = 0.0f;
+		subrange->tvmin = 0.0f;
+		subrange->tumax = f;
+		subrange->tvmax = f;
+		return true;
+	}
+
+	const VkTile *parent = GetParent();
+	if (!parent)
+		return false;
+
+	if (!(ilat & 1)) {
+		subrange->tvmin = parent->microrange.tvmin;
+		subrange->tvmax = (parent->microrange.tvmin + parent->microrange.tvmax) * 0.5f;
+	} else {
+		subrange->tvmin = (parent->microrange.tvmin + parent->microrange.tvmax) * 0.5f;
+		subrange->tvmax = parent->microrange.tvmax;
+	}
+	if (!(ilng & 1)) {
+		subrange->tumin = parent->microrange.tumin;
+		subrange->tumax = (parent->microrange.tumin + parent->microrange.tumax) * 0.5f;
+	} else {
+		subrange->tumin = (parent->microrange.tumin + parent->microrange.tumax) * 0.5f;
+		subrange->tumax = parent->microrange.tumax;
+	}
+	return true;
 }
 
 oapi::FVECTOR4 VkTile::SubRangeToVec4(const TEXCRDRANGE2 *subrange)
@@ -891,6 +928,10 @@ void VkTileManager2Base::GlobalInit(oapi::VulkanClient *gclient)
 			cprm.bCloudShadow = *cshad;
 		if (const double *lfac = static_cast<const double *>(gclient->GetConfigParam(CFGPRM_SURFACELIGHTBRT)))
 			cprm.lightfac = *lfac;
+		if (const DWORD *tflags = static_cast<const DWORD *>(gclient->GetConfigParam(CFGPRM_TILELOADFLAGS)))
+			cprm.tileLoadFlags = *tflags;
+	} else {
+		cprm.tileLoadFlags = 3;
 	}
 }
 
@@ -962,7 +1003,10 @@ void VkTileManager2Base::SetRenderPrm(MATRIX4 &dwmat, double prerot, bool use_zb
 	}
 	if (scn) {
 		cam_pos = scn->GetCameraGPos();
-		prm.dviewproj = FMatToDMat(VkMatMul(*scn->GetViewMatrix(), *scn->GetProjectionMatrix()));
+		oapi::FMATRIX4 mproj = *scn->GetProjectionMatrix();
+		mproj.m33 = 1.0f;
+		mproj.m43 = -1.0f;
+		prm.dviewproj = FMatToDMat(VkMatMul(*scn->GetViewMatrix(), mproj));
 	}
 
 	if (prerot != 0.0) {

@@ -713,6 +713,12 @@ void VulkanClient::RetireBuffer(VkBuffer buffer, VmaAllocation alloc)
 	retiredBuffers.push_back({ buffer, alloc, frameCounter });
 }
 
+void VulkanClient::RegisterSurface(VkSurfNative *surf)
+{
+	if (surf)
+		surfaceCatalog.insert(surf);
+}
+
 void VulkanClient::RetireSurface(VkSurfNative *surf)
 {
 	if (!surf)

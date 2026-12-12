@@ -44,6 +44,7 @@ public:
 		bool clearStencil = false,
 		uint32_t stencilClearVal = 0);
 	void EndScenePass();
+	void ClearSceneDepth(float depth = 1.0f);
 	bool BeginSceneOverlayPass();
 	void EndSceneOverlayPass();
 	void EndFrame();

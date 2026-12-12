@@ -57,15 +57,19 @@ set(VKCLIENT_SOURCES
   VkPadTools.cpp
   VkAABBUtil.cpp
   VkVObject.cpp
+  VkVPlanet.cpp
   VkVStar.cpp
   VkVVessel.cpp
   VkScene.cpp
   VkMesh.cpp
   VkMeshMgr.cpp
   VkMeshRenderer.cpp
+  VkPlanetRenderer.cpp
   VkSpherePatch.cpp
   VkZTreeMgr.cpp
   VkTileMgr2.cpp
+  VkSurfMgr2.cpp
+  VkCloudMgr2.cpp
   VkCSphereMgr.cpp
   VkCelSphere.cpp
   VideoTab.cpp
@@ -91,17 +95,21 @@ set(VKCLIENT_HEADERS
   VkMath.h
   VkAABBUtil.h
   VkVObject.h
+  VkVPlanet.h
   VkVStar.h
   VkVVessel.h
   VkScene.h
   VkMesh.h
   VkMeshMgr.h
   VkMeshRenderer.h
+  VkPlanetRenderer.h
   VkSpherePatch.h
   VkQTree.h
   VkZTreeMgr.h
   VkTileMgr2.h
   VkTileMgr2_imp.hpp
+  VkSurfMgr2.h
+  VkCloudMgr2.h
   VkCSphereMgr.h
   VkCelSphere.h
   VideoTab.h
@@ -145,6 +153,10 @@ set(VKCLIENT_SHADERS
   Shaders/MeshBasic.frag
   Shaders/MeshBasicVertSpv.h
   Shaders/MeshBasicFragSpv.h
+  Shaders/NewPlanetBasic.vert
+  Shaders/NewPlanetBasic.frag
+  Shaders/NewPlanetBasicVertSpv.h
+  Shaders/NewPlanetBasicFragSpv.h
 )
 
 set(VKCLIENT_API_HEADERS
